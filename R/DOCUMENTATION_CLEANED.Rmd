@@ -1,0 +1,876 @@
+---
+title: "Bulgaria and the euro"
+subtitle: "Replication and audit of the manuscript tables"
+author: "Stoycho Rusinov"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 2
+    code_folding: show
+    self_contained: true
+    mathjax: null
+---
+
+# Data and samples
+
+Keep the folders as they are and knit this file to HTML. The prices come from `data/Bulgaria_euro_inflation_DiD.xlsx`. The main figures are in the Excel files of the `figures` folder and Table 7 is in `labour_costs/labour_cost_regressions.xlsx`.
+
+Every placebo p-value in this file comes from the same test, which is explained once under Table 2. The numbers quoted in the text that are in no table are checked one by one at the end.
+
+```{r setup, message=FALSE}
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(fixest)
+library(synthdid)
+library(ri2)      # install.packages('ri2')
+library(ggplot2)
+
+knitr::opts_chunk$set(message = FALSE, comment = "", fig.width = 8, fig.height = 4)
+options(width = 115, digits = 6)
+setFixest_nthreads(1)
+
+# The same stars as in the paper
+setFixest_etable(signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.10))
+```
+
+## Read the monthly price indices
+
+```{r read-prices}
+file <- "../data/Bulgaria_euro_inflation_DiD.xlsx"
+stopifnot(file.exists(file))
+heads <- names(read_excel(file, sheet = "Data_ALL", skip = 3, n_max = 0))
+
+read_item <- function(sheet, item) {
+  x <- read_excel(file, sheet = sheet, skip = 5, col_names = heads)
+  x <- pivot_longer(x, -Month, names_to = "country", values_to = "price")
+  x$item <- item
+  x
+}
+
+long <- rbind(
+  read_item("Data_ALL",  "ALL"),
+  read_item("Data_CORE", "CORE"),
+  read_item("Data_SERV", "SERV"),
+  read_item("Data_NEIG", "NEIG"),
+  read_item("Data_FOOD", "FOOD"),
+  read_item("Data_NRG",  "NRG")
+)
+```
+
+## Inflation measures
+
+Sort prices before taking lags. A January change uses the previous December. The annual rate uses the same month a year earlier. The cumulative measure sums monthly log changes from January through each horizon.
+
+```{r inflation}
+long$date <- as.Date(long$Month)
+long$year <- as.integer(format(long$date, "%Y"))
+long$month <- as.integer(format(long$date, "%m"))
+
+long <- long |>
+  filter(date <= as.Date("2026-11-01")) |>
+  arrange(item, country, date) |>
+  group_by(item, country) |>
+  mutate(m = 100 * log(price / lag(price)),
+         yoy = 100 * (price / lag(price, 12) - 1)) |>
+  group_by(item, country, year) |>
+  mutate(ytd = cumsum(m)) |>
+  ungroup()
+
+# One row per country and month, with a column for each outcome.
+panel <- long |>
+  select(country, date, year, month, item, m, yoy, ytd) |>
+  pivot_wider(names_from = item, values_from = c(m, yoy, ytd)) |>
+  as.data.frame()
+```
+
+## Main samples
+
+The annual panel covers January 2024 to November 2026. The seasonal panel uses January through November in the nine baseline years and 2026. Keep the full panel for Table 6.
+
+```{r samples}
+euro_area <- c("AT","BE","CY","DE","EE","EL","ES","FI","FR","IE",
+               "IT","LT","LU","LV","MT","NL","PT","SI","SK")
+
+panel$bg <- as.integer(panel$country == "BG")
+panel$euro <- as.integer(panel$country == "BG" & panel$year == 2026)
+
+df <- subset(panel, country %in% c("BG", euro_area))
+annual <- subset(df, year >= 2024)
+seasonal <- subset(df, year %in% c(2016:2024, 2026) & month <= 11)
+
+jan <- subset(seasonal, month == 1)
+feb <- subset(seasonal, month == 2)
+mar <- subset(seasonal, month == 3)
+apr <- subset(seasonal, month == 4)
+may <- subset(seasonal, month == 5)
+jun <- subset(seasonal, month == 6)
+jul <- subset(seasonal, month == 7)
+aug <- subset(seasonal, month == 8)
+sep <- subset(seasonal, month == 9)
+oct <- subset(seasonal, month == 10)
+nov <- subset(seasonal, month == 11)
+
+stopifnot(nrow(annual) == 700, nrow(seasonal) == 2200,
+          !anyDuplicated(df[c("country", "date")]),
+          all(table(seasonal$country) == 110))
+```
+
+# Table 1. Descriptive statistics
+
+The between-country SD uses the country means. The within-country SD uses deviations from each country mean.
+
+## Panel A. Monthly log changes
+
+```{r table1a}
+monthly <- subset(long, country %in% c("BG", euro_area) &
+                        year %in% c(2016:2024, 2026) & month <= 11)
+
+stats_monthly <- monthly |>
+  group_by(item) |>
+  summarise(N = n(), Countries = n_distinct(country), Months = n_distinct(date),
+            Mean = mean(m), Bulgaria = mean(m[country == "BG"]),
+            Controls = mean(m[country != "BG"]), SD = sd(m),
+            Between = sd(tapply(m, country, mean)), Within = sd(m - ave(m, country)),
+            Min = min(m), Max = max(m), .groups = "drop") |>
+  arrange(match(item, c("ALL", "CORE", "SERV", "NEIG", "FOOD", "NRG")))
+
+knitr::kable(stats_monthly, digits = 2)
+```
+
+## Panel B. Annual percentage changes
+
+```{r table1b}
+yearly <- subset(long, country %in% c("BG", euro_area) & year >= 2024)
+
+stats_annual <- yearly |>
+  group_by(item) |>
+  summarise(N = n(), Countries = n_distinct(country), Months = n_distinct(date),
+            Mean = mean(yoy), Bulgaria = mean(yoy[country == "BG"]),
+            Controls = mean(yoy[country != "BG"]), SD = sd(yoy),
+            Between = sd(tapply(yoy, country, mean)), Within = sd(yoy - ave(yoy, country)),
+            Min = min(yoy), Max = max(yoy), .groups = "drop") |>
+  arrange(match(item, c("ALL", "CORE", "SERV", "NEIG", "FOOD", "NRG")))
+
+knitr::kable(stats_annual, digits = 2)
+```
+
+# Table 2. Annual inflation
+
+Equation (1) uses country and date effects. The three samples share the 24 months before adoption and differ in the months kept in 2026. The Driscoll and Kraay errors use two lags for January to March and three for the other windows.
+
+```{r table2}
+jan_mar <- subset(annual, year < 2026 | month <= 3)
+apr_nov <- subset(annual, year < 2026 | month >= 4)
+jan_nov <- annual
+
+correction <- ssc(K.fixef = "full", G.adj = FALSE, t.df = "conventional")
+
+# All items
+model1 <- feols(yoy_ALL ~ euro | country + date, data = jan_mar,
+                panel.id = ~country + date, vcov = DK(2), ssc = correction)
+model2 <- feols(yoy_ALL ~ euro | country + date, data = apr_nov,
+                panel.id = ~country + date, vcov = DK(3), ssc = correction)
+model3 <- feols(yoy_ALL ~ euro | country + date, data = jan_nov,
+                panel.id = ~country + date, vcov = DK(3), ssc = correction)
+
+# Core
+model4 <- feols(yoy_CORE ~ euro | country + date, data = jan_mar,
+                panel.id = ~country + date, vcov = DK(2), ssc = correction)
+model5 <- feols(yoy_CORE ~ euro | country + date, data = apr_nov,
+                panel.id = ~country + date, vcov = DK(3), ssc = correction)
+model6 <- feols(yoy_CORE ~ euro | country + date, data = jan_nov,
+                panel.id = ~country + date, vcov = DK(3), ssc = correction)
+
+# Services
+model7 <- feols(yoy_SERV ~ euro | country + date, data = jan_mar,
+                panel.id = ~country + date, vcov = DK(2), ssc = correction)
+model8 <- feols(yoy_SERV ~ euro | country + date, data = apr_nov,
+                panel.id = ~country + date, vcov = DK(3), ssc = correction)
+model9 <- feols(yoy_SERV ~ euro | country + date, data = jan_nov,
+                panel.id = ~country + date, vcov = DK(3), ssc = correction)
+
+# Driscoll and Kraay errors
+etable(model1, model2, model3, model4, model5, model6, model7, model8, model9,
+       digits = "r2", digits.stats = "r3", fitstat = ~ n + ar2 + wr2)
+
+# Conventional errors
+etable(model1, model2, model3, model4, model5, model6, model7, model8, model9,
+       vcov = "iid", digits = "r2", fitstat = ~ n)
+```
+
+## The placebo test
+
+Each of the 20 countries pretends to adopt the euro in January 2026. `z` holds the 20 pretend euro columns, one per country. `conduct_ri` puts them in the place of `euro` one by one and runs the regression again. The p-value is the share of the 20 estimates that are at least as large as the Bulgarian one in absolute value. Bulgaria is one of the 20, so the smallest p-value is 0.05, and the p-value times 20 is its rank.
+
+The placebo SE is the standard deviation of the estimates of the other 19 countries.
+
+```{r table2-placebos}
+# One column per country, with ones in its months of 2026
+z_jan_mar <- model.matrix(~ 0+ country, jan_mar) * (jan_mar$year == 2026)
+z_apr_nov <- model.matrix(~ 0 + country, apr_nov) * (apr_nov$year == 2026)
+z_jan_nov <- model.matrix(~ 0 + country, jan_nov) * (jan_nov$year == 2026)
+
+# All items
+placebo1 <- conduct_ri(yoy_ALL ~ euro + country + factor(date), assignment = "euro",
+                       permutation_matrix = z_jan_mar, data = jan_mar)
+placebo2 <- conduct_ri(yoy_ALL ~ euro + country + factor(date), assignment = "euro",
+                       permutation_matrix = z_apr_nov, data = apr_nov)
+placebo3 <- conduct_ri(yoy_ALL ~ euro + country + factor(date), assignment = "euro",
+                       permutation_matrix = z_jan_nov, data = jan_nov)
+
+# Core
+placebo4 <- conduct_ri(yoy_CORE ~ euro + country + factor(date), assignment = "euro",
+                       permutation_matrix = z_jan_mar, data = jan_mar)
+placebo5 <- conduct_ri(yoy_CORE ~ euro + country + factor(date), assignment = "euro",
+                       permutation_matrix = z_apr_nov, data = apr_nov)
+placebo6 <- conduct_ri(yoy_CORE ~ euro + country + factor(date), assignment = "euro",
+                       permutation_matrix = z_jan_nov, data = jan_nov)
+
+# Services
+placebo7 <- conduct_ri(yoy_SERV ~ euro + country + factor(date), assignment = "euro",
+                       permutation_matrix = z_jan_mar, data = jan_mar)
+placebo8 <- conduct_ri(yoy_SERV ~ euro + country + factor(date), assignment = "euro",
+                       permutation_matrix = z_apr_nov, data = apr_nov)
+placebo9 <- conduct_ri(yoy_SERV ~ euro + country + factor(date), assignment = "euro",
+                       permutation_matrix = z_jan_nov, data = jan_nov)
+
+# Estimates and placebo p-values
+rbind(summary(placebo1), summary(placebo2), summary(placebo3),
+      summary(placebo4), summary(placebo5), summary(placebo6),
+      summary(placebo7), summary(placebo8), summary(placebo9))
+```
+
+
+# Table 3. Monthly inflation
+
+Equation (6) has country by calendar-month effects and date effects. The eleven coefficients are the monthly estimates. The F test sets all eleven to zero.
+
+```{r table3}
+seasonal_ssc <- ssc(K.exact = TRUE)
+
+m_ALL <- feols(m_ALL ~ i(month, euro) | country^month + date,
+               data = seasonal, vcov = "iid", ssc = seasonal_ssc)
+m_CORE <- feols(m_CORE ~ i(month, euro) | country^month + date,
+                data = seasonal, vcov = "iid", ssc = seasonal_ssc)
+m_SERV <- feols(m_SERV ~ i(month, euro) | country^month + date,
+                data = seasonal, vcov = "iid", ssc = seasonal_ssc)
+m_NEIG <- feols(m_NEIG ~ i(month, euro) | country^month + date,
+                data = seasonal, vcov = "iid", ssc = seasonal_ssc)
+m_FOOD <- feols(m_FOOD ~ i(month, euro) | country^month + date,
+                data = seasonal, vcov = "iid", ssc = seasonal_ssc)
+m_NRG <- feols(m_NRG ~ i(month, euro) | country^month + date,
+               data = seasonal, vcov = "iid", ssc = seasonal_ssc)
+
+etable(m_ALL, m_CORE, m_SERV, m_NEIG, m_FOOD, m_NRG,
+       digits = "r2", digits.stats = "r3", fitstat = ~ wald.stat + wald.p + n + r2 + ar2 + wr2)
+```
+
+`conduct_ri` follows one euro coefficient at a time, so the same regression is run month by month. The estimates are the eleven coefficients above.
+
+```{r table3-placebos}
+# The same 20 pretend adopters fit every month
+z <- model.matrix(~ 0 + country, jan) * (jan$year == 2026)
+bg <- which(colnames(z) == "countryBG")     # left out of the placebo SE
+
+estimates3 <- NULL
+placebo_se3 <- NULL
+p_values3 <- NULL
+
+for (d in list(jan, feb, mar, apr, may, jun, jul, aug, sep, oct, nov)) {
+  # z goes by row, so every month must have the rows in the same order
+  stopifnot(all(d$country == jan$country), all(d$year == jan$year))
+
+  ALL  <- conduct_ri(m_ALL  ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = d)
+  CORE <- conduct_ri(m_CORE ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = d)
+  SERV <- conduct_ri(m_SERV ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = d)
+  NEIG <- conduct_ri(m_NEIG ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = d)
+  FOOD <- conduct_ri(m_FOOD ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = d)
+  NRG  <- conduct_ri(m_NRG  ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = d)
+
+  six <- list(ALL = ALL, CORE = CORE, SERV = SERV, NEIG = NEIG, FOOD = FOOD, NRG = NRG)
+  estimates3  <- rbind(estimates3,  sapply(six, function(x) summary(x)$estimate))
+  placebo_se3 <- rbind(placebo_se3, sapply(six, function(x) sd(x$sims_df$est_sim[-bg])))
+  p_values3   <- rbind(p_values3,   sapply(six, function(x) summary(x)$two_tailed_p_value))
+}
+
+rownames(estimates3) <- rownames(placebo_se3) <- rownames(p_values3) <- month.abb[1:11]
+round(estimates3, 2)
+round(placebo_se3, 2)
+p_values3
+```
+
+# Table 4. Cumulative excess inflation
+
+Each regression uses inflation from December to the end of one month, with 20 countries and ten years. The 66 estimates are also the running sums of the monthly estimates in Table 3.
+
+```{r table4}
+jan_ALL <- feols(ytd_ALL ~ euro | country + year, data = jan)
+jan_CORE <- feols(ytd_CORE ~ euro | country + year, data = jan)
+jan_SERV <- feols(ytd_SERV ~ euro | country + year, data = jan)
+jan_NEIG <- feols(ytd_NEIG ~ euro | country + year, data = jan)
+jan_FOOD <- feols(ytd_FOOD ~ euro | country + year, data = jan)
+jan_NRG <- feols(ytd_NRG ~ euro | country + year, data = jan)
+
+feb_ALL <- feols(ytd_ALL ~ euro | country + year, data = feb)
+feb_CORE <- feols(ytd_CORE ~ euro | country + year, data = feb)
+feb_SERV <- feols(ytd_SERV ~ euro | country + year, data = feb)
+feb_NEIG <- feols(ytd_NEIG ~ euro | country + year, data = feb)
+feb_FOOD <- feols(ytd_FOOD ~ euro | country + year, data = feb)
+feb_NRG <- feols(ytd_NRG ~ euro | country + year, data = feb)
+
+mar_ALL <- feols(ytd_ALL ~ euro | country + year, data = mar)
+mar_CORE <- feols(ytd_CORE ~ euro | country + year, data = mar)
+mar_SERV <- feols(ytd_SERV ~ euro | country + year, data = mar)
+mar_NEIG <- feols(ytd_NEIG ~ euro | country + year, data = mar)
+mar_FOOD <- feols(ytd_FOOD ~ euro | country + year, data = mar)
+mar_NRG <- feols(ytd_NRG ~ euro | country + year, data = mar)
+
+apr_ALL <- feols(ytd_ALL ~ euro | country + year, data = apr)
+apr_CORE <- feols(ytd_CORE ~ euro | country + year, data = apr)
+apr_SERV <- feols(ytd_SERV ~ euro | country + year, data = apr)
+apr_NEIG <- feols(ytd_NEIG ~ euro | country + year, data = apr)
+apr_FOOD <- feols(ytd_FOOD ~ euro | country + year, data = apr)
+apr_NRG <- feols(ytd_NRG ~ euro | country + year, data = apr)
+
+may_ALL <- feols(ytd_ALL ~ euro | country + year, data = may)
+may_CORE <- feols(ytd_CORE ~ euro | country + year, data = may)
+may_SERV <- feols(ytd_SERV ~ euro | country + year, data = may)
+may_NEIG <- feols(ytd_NEIG ~ euro | country + year, data = may)
+may_FOOD <- feols(ytd_FOOD ~ euro | country + year, data = may)
+may_NRG <- feols(ytd_NRG ~ euro | country + year, data = may)
+
+jun_ALL <- feols(ytd_ALL ~ euro | country + year, data = jun)
+jun_CORE <- feols(ytd_CORE ~ euro | country + year, data = jun)
+jun_SERV <- feols(ytd_SERV ~ euro | country + year, data = jun)
+jun_NEIG <- feols(ytd_NEIG ~ euro | country + year, data = jun)
+jun_FOOD <- feols(ytd_FOOD ~ euro | country + year, data = jun)
+jun_NRG <- feols(ytd_NRG ~ euro | country + year, data = jun)
+
+jul_ALL <- feols(ytd_ALL ~ euro | country + year, data = jul)
+jul_CORE <- feols(ytd_CORE ~ euro | country + year, data = jul)
+jul_SERV <- feols(ytd_SERV ~ euro | country + year, data = jul)
+jul_NEIG <- feols(ytd_NEIG ~ euro | country + year, data = jul)
+jul_FOOD <- feols(ytd_FOOD ~ euro | country + year, data = jul)
+jul_NRG <- feols(ytd_NRG ~ euro | country + year, data = jul)
+
+aug_ALL <- feols(ytd_ALL ~ euro | country + year, data = aug)
+aug_CORE <- feols(ytd_CORE ~ euro | country + year, data = aug)
+aug_SERV <- feols(ytd_SERV ~ euro | country + year, data = aug)
+aug_NEIG <- feols(ytd_NEIG ~ euro | country + year, data = aug)
+aug_FOOD <- feols(ytd_FOOD ~ euro | country + year, data = aug)
+aug_NRG <- feols(ytd_NRG ~ euro | country + year, data = aug)
+
+sep_ALL <- feols(ytd_ALL ~ euro | country + year, data = sep)
+sep_CORE <- feols(ytd_CORE ~ euro | country + year, data = sep)
+sep_SERV <- feols(ytd_SERV ~ euro | country + year, data = sep)
+sep_NEIG <- feols(ytd_NEIG ~ euro | country + year, data = sep)
+sep_FOOD <- feols(ytd_FOOD ~ euro | country + year, data = sep)
+sep_NRG <- feols(ytd_NRG ~ euro | country + year, data = sep)
+
+oct_ALL <- feols(ytd_ALL ~ euro | country + year, data = oct)
+oct_CORE <- feols(ytd_CORE ~ euro | country + year, data = oct)
+oct_SERV <- feols(ytd_SERV ~ euro | country + year, data = oct)
+oct_NEIG <- feols(ytd_NEIG ~ euro | country + year, data = oct)
+oct_FOOD <- feols(ytd_FOOD ~ euro | country + year, data = oct)
+oct_NRG <- feols(ytd_NRG ~ euro | country + year, data = oct)
+
+nov_ALL <- feols(ytd_ALL ~ euro | country + year, data = nov)
+nov_CORE <- feols(ytd_CORE ~ euro | country + year, data = nov)
+nov_SERV <- feols(ytd_SERV ~ euro | country + year, data = nov)
+nov_NEIG <- feols(ytd_NEIG ~ euro | country + year, data = nov)
+nov_FOOD <- feols(ytd_FOOD ~ euro | country + year, data = nov)
+nov_NRG <- feols(ytd_NRG ~ euro | country + year, data = nov)
+```
+
+The placebo test is the one of Table 3 with cumulative inflation.
+
+```{r table4-placebos}
+estimates4 <- NULL
+placebo_se4 <- NULL
+p_values4 <- NULL
+
+for (d in list(jan, feb, mar, apr, may, jun, jul, aug, sep, oct, nov)) {
+  ALL  <- conduct_ri(ytd_ALL  ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = d)
+  CORE <- conduct_ri(ytd_CORE ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = d)
+  SERV <- conduct_ri(ytd_SERV ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = d)
+  NEIG <- conduct_ri(ytd_NEIG ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = d)
+  FOOD <- conduct_ri(ytd_FOOD ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = d)
+  NRG  <- conduct_ri(ytd_NRG  ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = d)
+
+  six <- list(ALL = ALL, CORE = CORE, SERV = SERV, NEIG = NEIG, FOOD = FOOD, NRG = NRG)
+  estimates4  <- rbind(estimates4,  sapply(six, function(x) summary(x)$estimate))
+  placebo_se4 <- rbind(placebo_se4, sapply(six, function(x) sd(x$sims_df$est_sim[-bg])))
+  p_values4   <- rbind(p_values4,   sapply(six, function(x) summary(x)$two_tailed_p_value))
+}
+
+rownames(estimates4) <- rownames(placebo_se4) <- rownames(p_values4) <- month.abb[1:11]
+round(estimates4, 2)
+round(placebo_se4, 2)
+p_values4
+
+# Running sums of Table 3, the largest difference is zero
+max(abs(estimates4 - apply(estimates3, 2, cumsum)))
+```
+
+## Synthetic difference-in-differences
+
+`conduct_ri` can also swap the euro column for another estimator. It only has to be told how the estimate is computed, which is what `synthetic` does with the two standard commands of the synthdid package. This is the slowest part and takes under a minute.
+
+```{r table4-synthetic}
+synthetic <- function(data) {
+  data$euro <- as.integer(data$euro)
+  s <- panel.matrices(data, unit = "country", time = "year", outcome = "y", treatment = "euro")
+  as.numeric(synthdid_estimate(s$Y, s$N0, s$T0))
+}
+
+table4_synthetic <- NULL
+
+for (item in c("ALL", "CORE", "SERV")) {
+  for (d in list(jan, feb, mar, apr, may, jun, jul, aug, sep, oct, nov)) {
+    d$y <- d[[paste0("ytd_", item)]]
+    test <- conduct_ri(test_function = synthetic, assignment = "euro",
+                       permutation_matrix = z, data = d)
+    table4_synthetic <- rbind(table4_synthetic, data.frame(
+      item, month = d$month[1], estimate = round(summary(test)$estimate, 2),
+      placebo_se = round(sd(test$sims_df$est_sim[-bg]), 2), p = summary(test)$two_tailed_p_value))
+  }
+}
+table4_synthetic
+```
+
+# Table 5. Alternative reference months
+
+Each line below is one cell of Table 5. The first part of the name is the reference month and the second is the last month. `may_nov`, for example, adds inflation from June to December and inflation from January to November. For 2026 the first part comes from 2025, and every baseline year uses its own months.
+
+```{r table5}
+late <- subset(df, year %in% 2016:2025 & month >= 6) |>
+  group_by(country, year) |>
+  summarise(may_ALL = sum(m_ALL), may_SERV = sum(m_SERV),
+            nov_ALL = m_ALL[month == 12], nov_SERV = m_SERV[month == 12], .groups = "drop")
+late$year[late$year == 2025] <- 2026
+stopifnot(all(late$country == jan$country), all(late$year == jan$year))
+
+t5 <- jan[, c("country", "year", "euro")]
+
+# All items
+t5$may_dec_ALL <- late$may_ALL
+t5$may_jan_ALL <- late$may_ALL + jan$ytd_ALL
+t5$may_feb_ALL <- late$may_ALL + feb$ytd_ALL
+t5$may_nov_ALL <- late$may_ALL + nov$ytd_ALL
+t5$nov_dec_ALL <- late$nov_ALL
+t5$nov_jan_ALL <- late$nov_ALL + jan$ytd_ALL
+t5$nov_feb_ALL <- late$nov_ALL + feb$ytd_ALL
+t5$nov_nov_ALL <- late$nov_ALL + nov$ytd_ALL
+t5$dec_jan_ALL <- jan$ytd_ALL
+t5$dec_feb_ALL <- feb$ytd_ALL
+t5$dec_nov_ALL <- nov$ytd_ALL
+
+# Services
+t5$may_dec_SERV <- late$may_SERV
+t5$may_jan_SERV <- late$may_SERV + jan$ytd_SERV
+t5$may_feb_SERV <- late$may_SERV + feb$ytd_SERV
+t5$may_nov_SERV <- late$may_SERV + nov$ytd_SERV
+t5$nov_dec_SERV <- late$nov_SERV
+t5$nov_jan_SERV <- late$nov_SERV + jan$ytd_SERV
+t5$nov_feb_SERV <- late$nov_SERV + feb$ytd_SERV
+t5$nov_nov_SERV <- late$nov_SERV + nov$ytd_SERV
+t5$dec_jan_SERV <- jan$ytd_SERV
+t5$dec_feb_SERV <- feb$ytd_SERV
+t5$dec_nov_SERV <- nov$ytd_SERV
+
+table5 <- NULL
+for (cell in names(t5)[-(1:3)]) {
+  t5$y <- t5[[cell]]
+  test <- conduct_ri(y ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z, data = t5)
+  table5 <- rbind(table5, data.frame(cell, estimate = round(summary(test)$estimate, 2),
+                                     p = summary(test)$two_tailed_p_value))
+}
+table5
+```
+
+# Table 6. Nine euro adoptions
+
+The same 12 countries are the controls every time. The baseline ends two years before adoption and has up to five years, none before 2003. The placebo test is the same, with 13 countries, so the smallest p-value is 1/13 = 0.08.
+
+```{r table6}
+controls12 <- c("AT","BE","DE","EL","ES","FI","FR","IE","IT","LU","NL","PT")
+
+t6 <- panel |>
+  filter(year >= 2003, month %in% c(1, 11)) |>
+  group_by(country, year) |>
+  summarise(jan_ALL = ytd_ALL[month == 1], nov_ALL = ytd_ALL[month == 11],
+            jan_SERV = ytd_SERV[month == 1], nov_SERV = ytd_SERV[month == 11],
+            .groups = "drop") |>
+  as.data.frame()
+
+adoptions <- data.frame(
+  who   = c("SI", "CY", "MT", "SK", "EE", "LV", "LT", "HR", "BG"),
+  first = c(2003, 2003, 2003, 2003, 2005, 2008, 2009, 2017, 2020),
+  last  = c(2005, 2006, 2006, 2007, 2009, 2012, 2013, 2021, 2024),
+  euro  = c(2007, 2008, 2008, 2009, 2011, 2014, 2015, 2023, 2026))
+
+table6 <- NULL
+for (r in 1:9) {
+  a <- adoptions[r, ]
+  d <- subset(t6, country %in% c(a$who, controls12) & year %in% c(a$first:a$last, a$euro))
+  d$euro <- as.integer(d$country == a$who & d$year == a$euro)
+  z6 <- model.matrix(~ 0 + country, d) * (d$year == a$euro)
+
+  for (outcome in c("jan_ALL", "nov_ALL", "jan_SERV", "nov_SERV")) {
+    d$y <- d[[outcome]]
+    test <- conduct_ri(y ~ euro + country + factor(year), assignment = "euro",
+                       permutation_matrix = z6, data = d)
+    table6 <- rbind(table6, data.frame(country = a$who, year = a$euro, N = nrow(d), outcome,
+                                       estimate = round(summary(test)$estimate, 2),
+                                       p = round(summary(test)$two_tailed_p_value, 2)))
+  }
+}
+table6
+```
+
+# Table A1 and Figures A1 to A6. Tests before adoption
+
+Bulgaria is interacted with every period except the reference one, which is December 2025 for the annual rates and 2024 for the other two. `wald` tests whether all coefficients before adoption are zero.
+
+## Annual rates
+
+```{r a1-annual}
+annual$time <- (annual$year - 2026) * 12 + annual$month - 1     # January 2026 is month 0
+
+pre_yearly_ALL <- feols(yoy_ALL ~ i(time, bg, ref = -1) | country + date, data = annual, vcov = "iid")
+pre_yearly_CORE <- feols(yoy_CORE ~ i(time, bg, ref = -1) | country + date, data = annual, vcov = "iid")
+pre_yearly_SERV <- feols(yoy_SERV ~ i(time, bg, ref = -1) | country + date, data = annual, vcov = "iid")
+
+# "::-" keeps the negative months
+w_yearly_ALL <- wald(pre_yearly_ALL, keep = "::-", print = FALSE)
+w_yearly_CORE <- wald(pre_yearly_CORE, keep = "::-", print = FALSE)
+w_yearly_SERV <- wald(pre_yearly_SERV, keep = "::-", print = FALSE)
+```
+
+note: 12*2 (2024+2025) 24 ore treatment periods and 11 post treatment in the plots
+
+### Figures A1 to A3. Annual inflation
+
+```{r figure-a1, fig.height=4.5}
+iplot(pre_yearly_ALL, main = "All items",
+      xlab = "Months since adoption", ylab = "Estimate in points")
+```
+
+```{r figure-a2, fig.height=4.5}
+iplot(pre_yearly_CORE, main = "Core",
+      xlab = "Months since adoption", ylab = "Estimate in points")
+```
+
+```{r figure-a3, fig.height=4.5}
+iplot(pre_yearly_SERV, main = "Services",
+      xlab = "Months since adoption", ylab = "Estimate in points")
+```
+
+## Monthly changes
+
+```{r a1-monthly}
+seasonal$period <- format(seasonal$date, "%Y-%m")
+seasonal$period[seasonal$year == 2024] <- "base"
+
+pre_monthly_ALL <- feols(m_ALL ~ i(period, bg, ref = "base") | country^month + date,
+                         data = seasonal, vcov = "iid", ssc = seasonal_ssc)
+pre_monthly_CORE <- feols(m_CORE ~ i(period, bg, ref = "base") | country^month + date,
+                          data = seasonal, vcov = "iid", ssc = seasonal_ssc)
+pre_monthly_SERV <- feols(m_SERV ~ i(period, bg, ref = "base") | country^month + date,
+                          data = seasonal, vcov = "iid", ssc = seasonal_ssc)
+
+w_monthly_ALL <- wald(pre_monthly_ALL, drop = "2026", print = FALSE)
+w_monthly_CORE <- wald(pre_monthly_CORE, drop = "2026", print = FALSE)
+w_monthly_SERV <- wald(pre_monthly_SERV, drop = "2026", print = FALSE)
+```
+
+## November
+
+```{r a1-november}
+pre_november_ALL <- feols(ytd_ALL ~ i(year, bg, ref = 2024) | country + year, data = nov, vcov = "iid")
+pre_november_CORE <- feols(ytd_CORE ~ i(year, bg, ref = 2024) | country + year, data = nov, vcov = "iid")
+pre_november_SERV <- feols(ytd_SERV ~ i(year, bg, ref = 2024) | country + year, data = nov, vcov = "iid")
+
+w_november_ALL <- wald(pre_november_ALL, drop = "2026", print = FALSE)
+w_november_CORE <- wald(pre_november_CORE, drop = "2026", print = FALSE)
+w_november_SERV <- wald(pre_november_SERV, drop = "2026", print = FALSE)
+```
+
+### Figures A4 to A6. November excess inflation
+
+```{r figure-a4, fig.height=4.5}
+iplot(pre_november_ALL, main = "All items",
+      xlab = "Year", ylab = "Estimate in points")
+```
+
+```{r figure-a5, fig.height=4.5}
+iplot(pre_november_CORE, main = "Core",
+      xlab = "Year", ylab = "Estimate in points")
+```
+
+```{r figure-a6, fig.height=4.5}
+iplot(pre_november_SERV, main = "Services",
+      xlab = "Year", ylab = "Estimate in points")
+```
+
+## Table A1
+
+```{r table-a1}
+table_a1 <- rbind(
+  Annual = c(w_yearly_ALL$df1, w_yearly_ALL$df2, w_yearly_ALL$stat, w_yearly_ALL$p,
+             w_yearly_CORE$stat, w_yearly_CORE$p, w_yearly_SERV$stat, w_yearly_SERV$p),
+  Monthly = c(w_monthly_ALL$df1, w_monthly_ALL$df2, w_monthly_ALL$stat, w_monthly_ALL$p,
+              w_monthly_CORE$stat, w_monthly_CORE$p, w_monthly_SERV$stat, w_monthly_SERV$p),
+  November = c(w_november_ALL$df1, w_november_ALL$df2, w_november_ALL$stat, w_november_ALL$p,
+               w_november_CORE$stat, w_november_CORE$p, w_november_SERV$stat, w_november_SERV$p))
+colnames(table_a1) <- c("df1", "df2", "All items F", "p", "Core F", "p", "Services F", "p")
+
+knitr::kable(table_a1, digits = c(0, 0, 2, 3, 2, 3, 2, 3))
+```
+
+# Figures A7 to A9. Synthetic controls
+
+```{r nov-synthetic}
+s <- panel.matrices(nov, unit = "country", time = "year", outcome = "ytd_ALL", treatment = "euro")
+sd_nov_ALL <- synthdid_estimate(s$Y, s$N0, s$T0)
+
+s <- panel.matrices(nov, unit = "country", time = "year", outcome = "ytd_CORE", treatment = "euro")
+sd_nov_CORE <- synthdid_estimate(s$Y, s$N0, s$T0)
+
+s <- panel.matrices(nov, unit = "country", time = "year", outcome = "ytd_SERV", treatment = "euro")
+sd_nov_SERV <- synthdid_estimate(s$Y, s$N0, s$T0)
+
+# Year weights quoted under the figures
+round(cbind(Year = 2016:2024, All = attr(sd_nov_ALL, "weights")$lambda,
+            Core = attr(sd_nov_CORE, "weights")$lambda,
+            Services = attr(sd_nov_SERV, "weights")$lambda), 2)
+```
+
+```{r figure-a7, fig.height=4.5, warning=FALSE}
+synthdid_plot(sd_nov_ALL, treated.name = "Bulgaria", control.name = "Synthetic control",
+              se.method = "none", line.width = 0.8) +
+  scale_color_manual(values = c("grey55", "black")) +
+  scale_fill_manual(values = c("grey55", "black")) +
+  ggtitle("All items")
+```
+
+```{r figure-a8, fig.height=4.5, warning=FALSE}
+synthdid_plot(sd_nov_CORE, treated.name = "Bulgaria", control.name = "Synthetic control",
+              se.method = "none", line.width = 0.8) +
+  scale_color_manual(values = c("grey55", "black")) +
+  scale_fill_manual(values = c("grey55", "black")) +
+  ggtitle("Core")
+```
+
+```{r figure-a9, fig.height=4.5, warning=FALSE}
+synthdid_plot(sd_nov_SERV, treated.name = "Bulgaria", control.name = "Synthetic control",
+              se.method = "none", line.width = 0.8) +
+  scale_color_manual(values = c("grey55", "black")) +
+  scale_fill_manual(values = c("grey55", "black")) +
+  ggtitle("Services")
+```
+
+# Table A2. Seasonal estimates without 2022
+
+```{r a2}
+jan22 <- subset(jan, year != 2022)
+nov22 <- subset(nov, year != 2022)
+z22 <- z[jan$year != 2022, ]
+
+jan22_ALL <- feols(ytd_ALL ~ euro | country + year, data = jan22, vcov = "iid")
+jan22_CORE <- feols(ytd_CORE ~ euro | country + year, data = jan22, vcov = "iid")
+jan22_SERV <- feols(ytd_SERV ~ euro | country + year, data = jan22, vcov = "iid")
+nov22_ALL <- feols(ytd_ALL ~ euro | country + year, data = nov22, vcov = "iid")
+nov22_CORE <- feols(ytd_CORE ~ euro | country + year, data = nov22, vcov = "iid")
+nov22_SERV <- feols(ytd_SERV ~ euro | country + year, data = nov22, vcov = "iid")
+
+# Placebo p-values
+p_jan22_ALL <- summary(conduct_ri(ytd_ALL ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z22, data = jan22))$two_tailed_p_value
+p_jan22_CORE <- summary(conduct_ri(ytd_CORE ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z22, data = jan22))$two_tailed_p_value
+p_jan22_SERV <- summary(conduct_ri(ytd_SERV ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z22, data = jan22))$two_tailed_p_value
+p_nov22_ALL <- summary(conduct_ri(ytd_ALL ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z22, data = nov22))$two_tailed_p_value
+p_nov22_CORE <- summary(conduct_ri(ytd_CORE ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z22, data = nov22))$two_tailed_p_value
+p_nov22_SERV <- summary(conduct_ri(ytd_SERV ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z22, data = nov22))$two_tailed_p_value
+
+etable(jan22_ALL, jan22_CORE, jan22_SERV, nov22_ALL, nov22_CORE, nov22_SERV,
+       digits = "r2", digits.stats = "r3", fitstat = ~ n + r2 + ar2 + wr2 + rmse + ll + aic + bic,
+       extralines = list("Placebo p-value" = c(p_jan22_ALL, p_jan22_CORE, p_jan22_SERV,
+                                               p_nov22_ALL, p_nov22_CORE, p_nov22_SERV)))
+```
+
+# Table A3. Synthetic estimates without 2022
+
+The seasonal columns repeat Table A2.
+
+```{r a3}
+table_a3 <- NULL
+for (item in c("ALL", "CORE", "SERV")) {
+  for (d in list(jan22, nov22)) {
+    d$y <- d[[paste0("ytd_", item)]]
+    test <- conduct_ri(test_function = synthetic, assignment = "euro",
+                       permutation_matrix = z22, data = d)
+    table_a3 <- rbind(table_a3, data.frame(item, month = d$month[1],
+                                           estimate = round(summary(test)$estimate, 2),
+                                           p = summary(test)$two_tailed_p_value))
+  }
+}
+# The seasonal columns, from Table A2
+table_a3$seasonal <- round(c(coef(jan22_ALL), coef(nov22_ALL), coef(jan22_CORE), coef(nov22_CORE),
+                             coef(jan22_SERV), coef(nov22_SERV)), 2)
+table_a3$seasonal_p <- c(p_jan22_ALL, p_nov22_ALL, p_jan22_CORE, p_nov22_CORE,
+                         p_jan22_SERV, p_nov22_SERV)
+
+table_a3[, c("item", "month", "seasonal", "seasonal_p", "estimate", "p")]
+```
+
+# Table A4. November estimates without 2016 and 2022
+
+```{r a4}
+clean <- subset(nov, !year %in% c(2016, 2022))
+z_clean <- z[!jan$year %in% c(2016, 2022), ]
+
+clean_ALL <- feols(ytd_ALL ~ euro | country + year, data = clean, vcov = "iid")
+clean_CORE <- feols(ytd_CORE ~ euro | country + year, data = clean, vcov = "iid")
+clean_SERV <- feols(ytd_SERV ~ euro | country + year, data = clean, vcov = "iid")
+
+# Placebo p-values
+p_clean_ALL <- summary(conduct_ri(ytd_ALL ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z_clean, data = clean))$two_tailed_p_value
+p_clean_CORE <- summary(conduct_ri(ytd_CORE ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z_clean, data = clean))$two_tailed_p_value
+p_clean_SERV <- summary(conduct_ri(ytd_SERV ~ euro + country + factor(year), assignment = "euro",
+                     permutation_matrix = z_clean, data = clean))$two_tailed_p_value
+
+etable(clean_ALL, clean_CORE, clean_SERV,
+       digits = "r2", digits.stats = "r3", fitstat = ~ n + r2 + ar2 + wr2 + rmse + ll + aic + bic,
+       extralines = list("Placebo p-value" = c(p_clean_ALL, p_clean_CORE, p_clean_SERV)))
+```
+
+# Table A5 and Figures A10 to A12. The three baselines
+
+The estimates and placebo p-values of Table A5 are those of Tables 4, A2 and A4. The full-sample tests are in Table A1. Only the two shorter samples are new here.
+
+```{r a5}
+pre_nov22_ALL <- feols(ytd_ALL ~ i(year, bg, ref = 2024) | country + year, data = nov22, vcov = "iid")
+pre_nov22_CORE <- feols(ytd_CORE ~ i(year, bg, ref = 2024) | country + year, data = nov22, vcov = "iid")
+pre_nov22_SERV <- feols(ytd_SERV ~ i(year, bg, ref = 2024) | country + year, data = nov22, vcov = "iid")
+
+w_nov22_ALL <- wald(pre_nov22_ALL, drop = "2026", print = FALSE)
+w_nov22_CORE <- wald(pre_nov22_CORE, drop = "2026", print = FALSE)
+w_nov22_SERV <- wald(pre_nov22_SERV, drop = "2026", print = FALSE)
+
+pre_clean_ALL <- feols(ytd_ALL ~ i(year, bg, ref = 2024) | country + year, data = clean, vcov = "iid")
+pre_clean_CORE <- feols(ytd_CORE ~ i(year, bg, ref = 2024) | country + year, data = clean, vcov = "iid")
+pre_clean_SERV <- feols(ytd_SERV ~ i(year, bg, ref = 2024) | country + year, data = clean, vcov = "iid")
+
+w_clean_ALL <- wald(pre_clean_ALL, drop = "2026", print = FALSE)
+w_clean_CORE <- wald(pre_clean_CORE, drop = "2026", print = FALSE)
+w_clean_SERV <- wald(pre_clean_SERV, drop = "2026", print = FALSE)
+
+table_a5 <- data.frame(
+  item = rep(c("All items", "Core", "Services"), each = 3),
+  sample = rep(c("Full sample", "Without 2022", "Without 2016 and 2022"), 3),
+  estimate = c(coef(nov_ALL), coef(nov22_ALL), coef(clean_ALL),
+               coef(nov_CORE), coef(nov22_CORE), coef(clean_CORE),
+               coef(nov_SERV), coef(nov22_SERV), coef(clean_SERV)),
+  placebo_p = c(p_values4["Nov", "ALL"], p_nov22_ALL, p_clean_ALL,
+                p_values4["Nov", "CORE"], p_nov22_CORE, p_clean_CORE,
+                p_values4["Nov", "SERV"], p_nov22_SERV, p_clean_SERV),
+  pretrend_p = c(w_november_ALL$p, w_nov22_ALL$p, w_clean_ALL$p,
+                 w_november_CORE$p, w_nov22_CORE$p, w_clean_CORE$p,
+                 w_november_SERV$p, w_nov22_SERV$p, w_clean_SERV$p))
+
+knitr::kable(table_a5, digits = c(0, 0, 2, 2, 3))
+```
+
+## Figures A10 to A12. November without 2016 and 2022
+
+```{r figure-a10, fig.height=4.5}
+iplot(pre_clean_ALL, main = "All items, excluding 2016 and 2022",
+      xlab = "Year", ylab = "Estimate in points")
+```
+
+```{r figure-a11, fig.height=4.5}
+iplot(pre_clean_CORE, main = "Core, excluding 2016 and 2022",
+      xlab = "Year", ylab = "Estimate in points")
+```
+
+```{r figure-a12, fig.height=4.5}
+iplot(pre_clean_SERV, main = "Services, excluding 2016 and 2022",
+      xlab = "Year", ylab = "Estimate in points")
+```
+
+# Numbers quoted in the text
+
+Every number of the text that is computed from the price data and is in no table, one line each. The labor cost numbers of section 4.5 use the sheet `data` of the Table 7 workbook. The euro area rates (3.7 percent in November, energy at -3.1 in February and 21.0 in October) are published Eurostat figures and are not in the workbook.
+
+```{r text-numbers}
+bulgaria <- subset(annual, country == "BG")
+
+# Introduction and 4.1, annual rate 2.8 in March, 6.0 in April and 6.0 in November 2026
+subset(bulgaria, year == 2026 & month %in% c(3, 4, 11))[, c("date", "yoy_ALL")]
+
+# 4.1, monthly changes 1.80 and 1.25 for all items, 0.90 and 4.03 for services
+subset(bulgaria, year >= 2025 & month == 4)[, c("date", "m_ALL", "m_SERV")]
+
+# 4.1, April 2025 is 1.72 points below the usual April
+april <- subset(df, month == 4 & year %in% 2016:2025)
+april$shock <- as.integer(april$country == "BG" & april$year == 2025)
+shock <- coef(feols(m_ALL ~ shock | country + year, data = april))
+shock
+
+# 4.1, the first column of Table 2 without that shock changes sign
+d <- jan_mar
+i <- d$country == "BG" & d$date >= "2025-04-01"
+d$yoy_ALL[i] <- (100 + d$yoy_ALL[i]) * exp(-shock / 100) - 100
+coef(feols(yoy_ALL ~ euro | country + date, data = d))
+
+# 4.2, services add 0.48 in January and the other three items take away 0.33
+0.319441 * estimates4["Jan", "SERV"]
+0.288617 * estimates4["Jan", "NEIG"] + 0.280453 * estimates4["Jan", "FOOD"] + 0.111489 * estimates4["Jan", "NRG"]
+
+# 4.3, services add 1.68 by November
+0.319441 * estimates4["Nov", "SERV"]
+
+# Introduction and 4.3, services add 2.60 after June and 3.09 after July
+estimates4["Nov", "SERV"] - estimates4["Jun", "SERV"]
+estimates4["Nov", "SERV"] - estimates4["Jul", "SERV"]
+
+# 4.3, the average annual rate from January to November 2026 is 4.7
+mean(subset(bulgaria, year == 2026)$yoy_ALL)
+
+# 4.4, the other eight adoptions average 0.21 in services in January
+mean(subset(table6, country != "BG" & outcome == "jan_SERV")$estimate)
+
+# 4.5, labor cost growth 0.8 points smaller than usual and a gap 31 points larger
+labor <- read_excel("../labour_costs/labour_cost_regressions.xlsx", sheet = "data")
+labor$euro <- as.integer(labor$country == "BG" & labor$year == 2026)
+coef(feols(labour_cost ~ euro | country + year, data = labor))
+coef(feols(wage_gap ~ euro | country + year, data = labor))
+
+# 4.5, the two gaps without Bulgaria, -0.070 (p = 0.002) and -0.012 (p = 0.523)
+others <- subset(labor, country != "BG")
+coeftable(feols(services ~ wage_gap | country + year, data = others, vcov = "iid"))
+coeftable(feols(services ~ ulc_gap | country + year, data = others, vcov = "iid"))
+```
